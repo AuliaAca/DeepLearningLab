@@ -1,0 +1,31 @@
+Deep Learning 
+Sesi 1
+
+HL 26-2 | WY 26-1
+
+[] Neural Network Foundation
+	[] Pengenalan Artificial Neural Network (ANN)
+
+[] Single layer Perceptron (SLP)
+	[] Konsep Perceptron
+	[] Input, Weight (Bobot), dan Bias
+	[] How Perceptron Works
+	[] Activation Function 
+
+[] Multi Layer Perceptron (MLP)
+	[] Arsitektur Jaringan (Input, Hidden, Output)
+	[] Forward Propogation
+	[] Predict 
+	[] Evaluate
+
+[] Mekanisme Pembelajaran (Training loop)
+	[] Loss Function (Mengukur Error)
+	[] Backpropagation
+	[] Optimizer 
+	[] Siklus Pelatihan
+
+[] Evaluasi
+	[] Plotting 
+
+
+https://app.notion.com/p/Neural-Network-Foundations-Sesi-1-3d43832a8944809aa4d4ee5d9893949b?source=copy_link
