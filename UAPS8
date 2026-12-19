@@ -1,0 +1,135 @@
+import os  # Ambil alat buat ngintip isi folder, kayak mata-mata kampung
+import numpy as np  # Tukang rapiin tumpukan angka
+import matplotlib.pyplot as plt  # Tukang pameran, buat nampilin gambar
+import tensorflow as tf  # Mesin utama, pabrik model dan pelatihnya
+
+from tensorflow.keras import layers  # Kumpulan lapisan, bahan buat nyusun model
+from tensorflow.keras.utils import load_img, img_to_array  # Dua tukang: satu buka foto, satu ubah foto jadi angka
+from sklearn.model_selection import train_test_split  # Tukang belah data jadi latihan dan ujian
+
+# 1. Kumpul bahan
+DATA_PATH = "Dataset"  # Katanya, kampung fotonya ada di folder ini
+images = []  # Keranjang kosong buat nampung foto yang udah rapi
+
+for image in os.listdir(DATA_PATH):  # Intip satu per satu warga di kampung
+    image_path = os.path.join(DATA_PATH, image)  # Catat alamat lengkap rumah warga itu
+    img = load_img(image_path, target_size=(64, 64), color_mode="rgb")  # Buka fotonya, paksa jadi 64x64 dan RGB biar seragam
+    img = img_to_array(img)  # Ubah foto jadi kumpulan angka, komputer cuma ngerti angka
+    img = img / 255.0  # Kecilin semua angkanya ke rentang 0 sampai 1, biar nggak heboh
+    images.append(img)  # Masukin foto yang udah rapi ke keranjang
+
+images = np.asarray(images, dtype="float32")  # Tumpukin semua foto jadi satu array besar
+images.shape  # Cek gosip: ada berapa foto, ukurannya berapa, berapa kanal warnanya
+
+# 2. Belah data 70 : 15 : 15
+train, temp = train_test_split(images, train_size=0.7, random_state=12)  # 70% buat latihan, sisanya dibelah lagi
+test, val = train_test_split(temp, train_size=0.5, random_state=24)  # Sisanya dibelah dua: separuh ujian akhir, separuh ujian sambil jalan
+
+train_ds = tf.data.Dataset.from_tensor_slices(train).batch(32)  # Bungkus data latihan, dibagi per 32 foto
+test_ds = tf.data.Dataset.from_tensor_slices(test).batch(32)  # Bungkus data ujian akhir, per 32 foto
+val_ds = tf.data.Dataset.from_tensor_slices(val).batch(32)  # Bungkus data ujian sambil jalan, per 32 foto
+
+# 3. Rekrut si VAE
+class VAE(tf.keras.Model):  # Bikin cetakan model VAE, turunan dari model Keras
+    def __init__(self, latent_dim):  # Saat direkrut, minta satu angka: ukuran kode rahasia
+        super().__init__()  # Wajib: lapor dulu ke kantor pusat Keras, biar model terdaftar resmi
+        self.latent_dim = latent_dim  # Catat ukuran kode rahasia di data diri VAE
+
+        self.encoder = tf.keras.Sequential([  # Rekrut si tukang rangkum, kerjanya lapis demi lapis
+            layers.Input(shape=(64, 64, 3)),  # Dia nerima foto 64x64 berwarna RGB
+            layers.Conv2D(32, kernel_size=(3,3), strides=(2,2), padding="same", activation="relu"),  # Lapis pertama: nyari pola kecil, ukuran jadi 32x32
+            layers.Conv2D(64, kernel_size=(3,3), strides=(2,2), padding="same", activation="relu"),  # Lapis kedua: nyari pola lebih besar, ukuran jadi 16x16
+            layers.Flatten(),  # Gulung kotak 16x16 jadi satu barisan panjang angka
+            layers.Dense(latent_dim*2)  # Hasil akhir: 128 angka, nanti dibelah dua jadi mean dan logvar
+        ])
+
+        self.decoder = tf.keras.Sequential([  # Rekrut si tukang gambar ulang
+            layers.Input(shape=(latent_dim,)),  # Dia nerima kode rahasia sepanjang 64 angka
+            layers.Dense(16*16*64, activation="relu"),  # Dibentangkan jadi banyak angka, siap dibentuk ulang jadi kotak
+            layers.Reshape((16, 16, 64)),  # Dibentuk ulang jadi kotak 16x16 dengan 64 lapisan
+            layers.Conv2DTranspose(32, kernel_size=(3,3), strides=(2,2), padding="same", activation="relu"),  # Diperbesar jadi 32x32
+            layers.Conv2DTranspose(3, kernel_size=(3,3), strides=(2,2), padding="same", activation="sigmoid")  # Diperbesar jadi 64x64 RGB, sigmoid bikin angkanya 0 sampai 1
+        ])
+
+    def encode(self, x):  # Aturan: tugas tukang rangkum
+        mean, logvar = tf.split(self.encoder(x), num_or_size_splits=2, axis=1)  # Hasil rangkuman dibelah dua: catatan posisi tengah dan catatan sebaran
+        return mean, logvar  # Serahkan dua catatan itu
+
+    def reparameterize(self, mean, logvar):  # Aturan: trik kocok kode rahasia
+        epsilon = tf.random.normal(shape=tf.shape(mean))  # Bikin noise acak dengan bentuk yang sama seperti mean
+        sigma = tf.exp(0.5 * logvar)  # Ubah logvar jadi besar sebaran yang sebenarnya
+        return mean + sigma * epsilon  # Kode rahasia = posisi tengah + sedikit goyangan acak
+
+    def decode(self, z):  # Aturan: tugas tukang gambar ulang
+        return self.decoder(z)  # Serahkan kode rahasia ke tukang gambar, terima hasil gambarnya
+
+    def call(self, x):  # Alur lengkap saat model dipanggil dengan satu foto
+        mean, logvar = self.encode(x)  # Rangkum foto jadi dua catatan
+        z = self.reparameterize(mean, logvar)  # Kocok jadi kode rahasia
+        x_recon = self.decode(z)  # Gambar ulang dari kode itu
+        return x_recon, mean, logvar  # Kembalikan gambar hasil dan dua catatan tadi
+
+vae = VAE(64)  # Rekrut satu VAE dengan kode rahasia 64 angka
+vae.encoder.summary()  # Cetak biodata tukang rangkum: lapisan dan jumlah parameternya
+vae.decoder.summary()  # Cetak biodata tukang gambar ulang
+
+# 4. Sistem penilaian
+def kl_divergence_loss(mean, logvar):  # Juri pertama: menilai kode rahasia udah rapi belum
+    kl = -0.5 * tf.reduce_sum(1 + logvar - tf.square(mean) - tf.exp(logvar), axis=1)  # Hitung seberapa jauh kode dari pola standar, per foto
+    return tf.reduce_mean(kl)  # Rata-ratakan skor juri ini untuk semua foto dalam batch
+
+def reconstruction_loss(x, x_recon):  # Juri kedua: menilai gambar hasil mirip aslinya belum
+    bce = tf.keras.losses.binary_crossentropy(x, x_recon)  # Hitung selisih tiap piksel antara foto asli dan gambar ulang
+    return tf.reduce_mean(tf.reduce_sum(bce, axis=[1,2]))  # Jumlahkan selisih per foto, lalu rata-ratakan satu batch
+
+optimizer = tf.keras.optimizers.Adam(learning_rate=1e-3)  # Rekrut pelatih Adam, langkah koreksinya kecil: 0,001
+
+def compute_loss(batch):  # Hitung nilai kesalahan total untuk satu batch
+    x_recon, mean, logvar = vae(batch)  # Jalankan VAE untuk batch ini
+    recon_loss = reconstruction_loss(batch, x_recon)  # Nilai juri kedua: gambar mirip atau nggak
+    kl_loss = kl_divergence_loss(mean, logvar)  # Nilai juri pertama: kode rahasia rapi atau nggak
+    total_loss = recon_loss + kl_loss  # Jumlahkan kedua nilai jadi satu rapor
+    return total_loss  # Serahkan rapor totalnya
+
+def train_step(batch):  # Sesi latihan: hitung, koreksi, dan catat
+    with tf.GradientTape() as tape:  # Nyalakan kamera yang merekam semua perhitungan di dalam blok ini
+        total_loss = compute_loss(batch)  # Hitung rapor, sambil direkam kameranya
+    grads = tape.gradient(total_loss, vae.trainable_variables)  # Dari rekaman, cari arah koreksi tiap bobot
+    optimizer.apply_gradients(zip(grads, vae.trainable_variables))  # Pelatih benar-benar mengoreksi bobot model
+    return total_loss  # Kembalikan nilai rapor untuk dicatat
+
+def val_step(batch):  # Sesi ujian: hitung nilai tanpa koreksi
+    total_loss = compute_loss(batch)  # Hitung rapor saja
+    return total_loss  # Serahkan rapor, tanpa ada yang diubah di model
+
+# 5. Hari latihan
+EPOCH = 10  # Jumlah hari latihan: 10 kali bolak-balik semua data
+train_history = []  # Buku catatan nilai latihan
+val_history = []  # Buku catatan nilai ujian sambil jalan
+
+for epoch in range(EPOCH):  # Mulai tiap hari latihan
+    train_losses = [train_step(batch) for batch in train_ds]  # Latih model batch demi batch, kumpulkan nilainya
+    val_losses = [val_step(batch) for batch in val_ds]  # Ujian batch demi batch, tanpa koreksi
+
+    train_loss = np.mean(train_losses, axis=0)  # Rata-ratakan nilai latihan hari ini
+    val_loss = np.mean(val_losses, axis=0)  # Rata-ratakan nilai ujian hari ini
+
+    train_history.append(train_loss)  # Catat nilai latihan ke buku
+    val_history.append(val_loss)  # Catat nilai ujian ke buku
+
+    print(f"Epoch {epoch}: Train {train_loss} | Val {val_loss}")  # Umumkan gosip hari ini ke publik
+
+# 6. Pameran hasil
+generated = vae(test)  # Suruh VAE menggambar ulang foto-foto ujian akhir
+
+plt.figure(figsize=(16,4))  # Siapkan papan pameran yang lebar
+plt.suptitle("Real (Top) vs Reconstruction (Bottom)")  # Judul besar: atas foto asli, bawah hasil gambar ulang
+for i in range(8):  # Pajang 8 pasang foto
+    plt.subplot(2, 8, i+1)  # Slot baris atas: foto asli
+    plt.imshow(test[i])  # Tempel foto asli
+    plt.axis(False)  # Buang garis dan angka sumbu, biar bersih
+
+    plt.subplot(2, 8, i+9)  # Slot baris bawah: hasil gambar ulang
+    plt.imshow(generated[0][i])  # Tempel hasil gambar ulang, index 0 itu gambar hasilnya
+    plt.axis(False)  # Bersihkan juga
+plt.show()  # Buka pamerannya
